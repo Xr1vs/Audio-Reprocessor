@@ -8,7 +8,6 @@ for (const [from, to] of Object.entries({
   "index.html": "index.html",
   "src/style.css": "style.css",
   "src/mark.svg": "mark.svg",
-  "roblox/AudioPrepPlayer.lua": "roblox/AudioPrepPlayer.lua",
   "node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.js": "engine/ffmpeg-core.js",
   "node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.wasm": "engine/ffmpeg-core.wasm",
   "node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2": "inter.woff2",
@@ -18,7 +17,13 @@ for (const [from, to] of Object.entries({
 
 // Publish the same calibrated template used by the show builder, even for direct links.
 const original = await readFile("roblox/XrAudioSystem.rbxm");
-await writeFile("dist/roblox/XrAudioSystem.rbxm", makeModel(new Uint8Array(original), "My Show", [], []));
+const readLua=async name=>(await readFile("roblox/"+name+".lua","utf8")).replaceAll("\r","");
+const player=await readLua("AudioPrepPlayer");
+const shared=player.match(/-- BEGIN XR PLAYBACK\n([\s\S]+?)-- END XR PLAYBACK/);
+if(!shared)throw Error("Missing shared playback code.");
+const client=shared[1]+"\n"+await readLua("ShowClient");
+await writeFile("dist/roblox/AudioPrepPlayer.lua", player);
+await writeFile("dist/roblox/XrAudioSystem.rbxm", makeModel(new Uint8Array(original), "My Show", [], [], client));
 await build({ entryPoints: ["src/app.mjs", "src/worker.mjs"], bundle: true, outdir: "dist",
   format: "esm", target: "es2022", minify: true, external: ["/engine/*"], logLevel: "info" });
 

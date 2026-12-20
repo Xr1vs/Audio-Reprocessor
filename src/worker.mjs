@@ -1,14 +1,14 @@
 import createCore from "/engine/ffmpeg-core.js";
-import { RATE, WAV_RATE, header, filters, pcm24, db, plan } from "./audio.mjs";
+import { RATE, WAV_RATE, LEVEL, STUDIO, FRAME, quietPass, applyQuietPass, peakAfterFades, header, filters, pcm24, db, plan } from "./audio.mjs";
 
 const status = (message, progress) => postMessage({type:"progress", message, progress});
 
 // FFmpeg reads the original File on demand through WORKERFS. Capture its
 // float output in bounded pages so a long mix never becomes one WASM file.
 function render(core, file, strength) {
-  const pages = [];
+  const pages = [], energy = [];
   const buffer = new Float32Array(RATE * 20);
-  let used = 0, frames = 0, peak = 0, duration = 0, last = 0;
+  let used = 0, frames = 0, peak = 0, peakIndex = 0, duration = 0, last = 0;
   const messages = [];
   core.setLogger(({message}) => {
     const m = message.match(/Duration:\s*(\d+):(\d+):([\d.]+)/);
@@ -18,6 +18,15 @@ function render(core, file, strength) {
   });
   const save = () => {
     if(used) pages.push(new Blob([buffer.subarray(0,used)]));
+    if(strength===STUDIO){
+      // Each 20-second page starts at an exact 10 ms frame boundary.
+      for(let i=0;i<used;i+=FRAME){
+        const end=Math.min(used,i+FRAME);
+        let sum=0;
+        for(let j=i;j<end;j++)sum+=buffer[j]*buffer[j];
+        energy.push(sum/(end-i));
+      }
+    }
     used=0;
   };
   const fs = core.FS;
@@ -32,7 +41,7 @@ function render(core, file, strength) {
       for(let i=0; i<samples.length; i++){
         const sample = samples[i];
         if(!Number.isFinite(sample)) throw Error("Invalid audio samples");
-        peak = Math.max(peak,Math.abs(sample));
+        if(Math.abs(sample)>peak){peak=Math.abs(sample);peakIndex=frames+i;}
         buffer[used++] = sample;
         if(used===buffer.length) save();
       }
@@ -52,21 +61,23 @@ function render(core, file, strength) {
     throw Error("Couldn’t decode the audio. Check that the file is complete and contains a playable track.");
   }
   save();
-  return { pages, frames, peak };
+  return { pages, frames, peak, peakIndex, energy };
 }
 
-onmessage = async ({data:{file, level, seconds, strength}}) => {
+onmessage = async ({data:{file, seconds, strength=STUDIO}}) => {
   try {
     status("Loading audio engine",.02);
     const core = await createCore({mainScriptUrlOrBlob: "core#" + btoa(JSON.stringify({
       wasmURL: new URL("/engine/ffmpeg-core.wasm", self.location.href).href
     }))});
     status("Reading audio",.08);
-    const {pages, frames, peak} = render(core, file, strength);
-    if(peak < 1e-7) throw Error("This track is silent after mixing to mono. Check the source or stereo phase.");
-    // One gain across the source maintains the dynamics between all parts.
-    const gain = (10 ** (level / 20)) / peak;
+    const {pages, frames, peak, peakIndex, energy} = render(core, file, strength);
     const sizes = plan(frames, seconds);
+    const targetPeak=await peakAfterFades(pages,sizes,peak,peakIndex);
+    if(targetPeak < 1e-7) throw Error("This track is silent after mixing to mono. Check the source or stereo phase.");
+    // One gain across the source maintains the dynamics between all parts.
+    const envelope=strength===STUDIO?quietPass(energy,targetPeak):null;
+    const gain = (10 ** (LEVEL / 20)) / targetPeak;
     let block, cursor=0, page=0, start=0;
     for(const [index, size] of sizes.entries()) {
       let peakOut = 0, written=0;
@@ -78,6 +89,7 @@ onmessage = async ({data:{file, level, seconds, strength}}) => {
           cursor=0;
         }
         const part = block.subarray(cursor,cursor+size-written);
+        if(envelope)applyQuietPass(part,start+written,envelope);
         const encoded = pcm24(part,gain,written,size);
         peakOut = Math.max(peakOut,encoded.peak);
         pieces.push(new Blob([encoded.result]));

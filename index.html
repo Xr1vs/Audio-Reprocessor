@@ -64,12 +64,12 @@
           <button id="set" aria-pressed="false"><i data-icon="AudioLines"></i>Concert set</button>
         </div>
         <div class="setting">
-          <div class="line"><label for="strength">Static reduction <button type="button" class="info" data-open="cleanup" aria-label="About static reduction"><i data-icon="Info"></i></button></label><output for="strength" id="strengthValue">Balanced</output></div>
-          <input type="range" id="strength" min="0" max="3" step="1" value="2" aria-label="Static reduction">
+          <div class="line"><label for="strength">Static reduction <button type="button" class="info" data-open="cleanup" aria-label="About static reduction"><i data-icon="Info"></i></button></label><output for="strength" id="strengthValue">Studio</output></div>
+          <input type="range" id="strength" min="0" max="4" step="1" value="4" aria-label="Static reduction">
         </div>
         <div class="setting">
-          <div class="line"><label for="level">Output level</label><output for="level" id="levelValue">−58 dB</output></div>
-          <input type="range" id="level" min="-70" max="-50" value="-58" aria-label="Output level in decibels">
+          <div class="line fixed-level"><span>Output peak</span><output id="levelValue"><i data-icon="LockKeyhole"></i>−58 dBFS</output></div>
+          <a href="#assets" class="player-link">Get the Studio player <i data-icon="ArrowRight"></i></a>
         </div>
         <div class="speeds">
           <div><span>Export speed</span><b>0.3×</b></div>
@@ -100,11 +100,26 @@
       <div id="progress" hidden><div class="line"><span id="stage" role="status"></span><span id="percent"></span></div><progress max="1" value="0"></progress></div>
       <div class="empty" id="noOutput"><div id="equalizer" aria-hidden="true"></div><p>Processed audio will appear here</p></div>
       <div id="results" class="file-list"></div>
-      <a class="next" href="#assets" id="next" hidden>Manage uploads and build a show <i data-icon="ArrowRight"></i></a>
+      <a class="next" href="#assets" id="next" hidden>Get the Studio player or manage uploads <i data-icon="ArrowRight"></i></a>
     </section>
   </section>
   <section id="assets" class="workspace secondary" hidden>
     <div class="stack">
+      <section class="panel player-card">
+        <div class="panel-head"><h2><i data-icon="AudioLines"></i>Studio player</h2><a class="quiet" download href="/roblox/AudioPrepPlayer.lua">Lua source <i data-icon="Download"></i></a></div>
+        <p class="muted">Play −58 dBFS exports at 3.4× with live hiss reduction. Enter audio IDs in order.</p>
+        <form class="row" id="playerForm">
+          <input id="playerIds" aria-label="Roblox audio IDs in order" placeholder="Audio ID, e.g. 123456789" required autocomplete="off" maxlength="16000">
+          <button class="small" id="downloadPlayer"><i data-icon="Download"></i>Download player</button>
+        </form>
+        <div class="actions"><button class="quiet" id="useIds" hidden>Use linked IDs <i data-icon="ArrowRight"></i></button></div>
+        <p class="hint" id="playerStatus" role="status"></p>
+        <details id="install"><summary>How to use the player</summary>
+          <ol><li>In Studio, insert the downloaded .rbxmx file under <b>StarterPlayer → StarterPlayerScripts</b>.</li>
+          <li>Stop other copies of the sound. They can add the hiss back.</li>
+          <li>Start a playtest and press ▶ in XrAudio. Tap <b>Cleanup</b> to switch to Max if you still hear hiss. Max can soften high notes and quiet sounds.</li></ol>
+        </details>
+      </section>
       <section class="panel">
         <div class="panel-head"><h2><i data-icon="CloudUpload"></i>Uploads <span id="assetCount" class="badge">0</span></h2><button class="small" id="uploadAll">Upload all</button></div>
         <p class="muted" id="assetNote"></p>
@@ -130,7 +145,7 @@
       <p id="buildNote" class="hint"></p>
       <button class="small wide" id="folder">Download show folder (.rbxmx)</button>
       <button class="small wide" id="whitelist">Download whitelist</button>
-      <div class="actions"><a class="quiet" download href="/roblox/AudioPrepPlayer.lua">Lua player</a><a class="quiet" download href="/roblox/XrAudioSystem.rbxm">Blank model</a></div>
+      <div class="actions"><a class="quiet" download href="/roblox/XrAudioSystem.rbxm">Blank model</a></div>
     </section>
   </section>
   <section id="history" class="panel" hidden>

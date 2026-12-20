@@ -1,5 +1,6 @@
 // Run after npm run build. Use synthetic audio and mock only Roblox.
 import {chromium} from "playwright-core";
+import {readFile} from "node:fs/promises";
 import {once} from "node:events";
 import assert from "node:assert/strict";
 import app from "../server.js";
@@ -29,6 +30,8 @@ try {
   page.on("pageerror",e=>errors.push(e.message));
   page.setDefaultTimeout(15000);
   await page.goto(origin,{waitUntil:"networkidle"});
+  assert.equal(await page.inputValue("#strength"),"4");
+  assert.equal(await page.locator("#level").count(),0);
   await page.click("#sample");
   await page.waitForSelector(".waveform:visible");
   await page.click("#process");
@@ -42,6 +45,20 @@ try {
   await page.waitForSelector("#ids:visible");
   assert.match(await page.innerText("#ids"),/1234/);
   assert.equal(posts,1);
+  await page.click("#useIds");
+  assert.equal(await page.inputValue("#playerIds"),"1234");
+  await page.fill("#playerIds","rbxassetid://1234, 4567");
+  const [download]=await Promise.all([page.waitForEvent("download"),page.click("#downloadPlayer")]);
+  assert.equal(download.suggestedFilename(),"XrAudio-Player.rbxmx");
+  const xml=await readFile(await download.path(),"utf8");
+  const script=await page.evaluate(xml=>new DOMParser().parseFromString(xml,"application/xml")
+    .querySelector('Item[class="LocalScript"] ProtectedString[name="Source"]').textContent,xml);
+  assert(script.includes("rbxassetid://1234")&&script.includes("rbxassetid://4567"));
+  assert(script.includes("AudioAnalyzer")&&script.includes("window.Visible = true"));
+  assert(!script.includes("rbxassetid://00000"));
+  await page.fill("#playerIds","invalid");
+  await page.click("#downloadPlayer");
+  assert.match(await page.innerText("#playerStatus"),/numeric/);
   await page.click('nav a[href="#history"]');
   await page.waitForSelector(".record");
   assert.match(await page.innerText("#activity"),/Afterglow/);
@@ -70,7 +87,7 @@ try {
     tag(36,"data");h.setUint32(40,n*2,true);
     const file=new File([raw,samples],"test.wav");
     const rows=[];
-    for(let strength=0;strength<4;strength++){
+    for(let strength=0;strength<5;strength++){
       const worker=new Worker("/worker.js",{type:"module"});
       const data=await new Promise((resolve,reject)=>{
         worker.onerror=e=>reject(Error(e.message));
@@ -78,7 +95,7 @@ try {
           if(data.type==="error")reject(Error(data.message));
           if(data.type==="part")resolve(data);
         };
-        worker.postMessage({file,strength,seconds:90,level:-58});
+        worker.postMessage({file,strength,seconds:90,level:-30});
       }).finally(()=>worker.terminate());
       const v=new DataView(await data.blob.arrayBuffer());
       const read=i=>v.getInt32(43+3*i,true)>>8;
@@ -90,7 +107,9 @@ try {
         s+=read(i)*Math.sin(w);c+=read(i)*Math.cos(w);power+=read(i)**2;
       }
       const tone=2*(s*s+c*c)/120000**2;
-      rows.push({strength,peak:data.peak,missing:n-v.getUint32(40,true)/3,
+      let gapPeak=0;
+      for(let i=240000;i<264000;i++)gapPeak=Math.max(gapPeak,Math.abs(read(i)));
+      rows.push({strength,gapPeak,peak:data.peak,missing:n-v.getUint32(40,true)/3,
         delay:index-4800,snr:10*Math.log10(tone/(power/120000-tone))});
     }
     return rows;
@@ -103,6 +122,8 @@ try {
   }
   assert(results[2].snr-results[0].snr>9);
   assert(results[3].snr-results[0].snr>12);
+  assert(results[4].snr-results[0].snr>12);
+  assert.equal(results[4].gapPeak,0);
   assert.deepEqual(errors,[]);
   console.log("Browser smoke tests passed.");
 } finally{

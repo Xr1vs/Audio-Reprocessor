@@ -4,14 +4,48 @@ export const RATE = 48000;
 export const SPEED = 3.4;
 export const WAV_RATE = RATE * 0.3;
 export const MAX_UPLOAD = 4_200_000;
-export const levels = ["Off", "Light", "Balanced", "Strong"];
+export const LEVEL = -58;
+export const levels = ["Off", "Light", "Balanced", "Strong", "Studio"];
+export const STUDIO = levels.indexOf("Studio");
+export const emphasis = [0, 1.5, 3, 5, 6];
+export const FRAME = RATE / 100;
+
+// One envelope for the entire track. Hold past each note and open up to
+// 30 ms early so closing the noise floor between notes doesn't cut attacks.
+// All decisions refer to the actual cleaned peak, before -58 dBFS scaling.
+export function quietPass(energy,peak){
+  const env=new Float32Array(energy.length+1);
+  let hold=0,level=0;
+  for(let i=0;i<energy.length;i++){
+    const relative=db(Math.sqrt(energy[i])/peak);
+    const x=Math.max(0,Math.min(1,(relative+55)/13));
+    let target=x*x*(3-2*x);
+    if(target>=.999)hold=7;
+    else if(hold>0){target=1;hold--;}
+    // About 120 ms to fade from open to closed, then exact digital zero.
+    level=Math.max(target,level-1/12);
+    env[i]=level;
+  }
+  for(let i=energy.length-2;i>=0;i--)env[i]=Math.max(env[i],env[i+1]-1/3);
+  env[energy.length]=env[energy.length-1];
+  return env;
+}
+
+export function applyQuietPass(samples,start,env){
+  for(let i=0;i<samples.length;i++){
+    const frame=(i+start)/FRAME;
+    const k=Math.floor(frame);
+    samples[i]*=env[k]+(frame-k)*(env[k+1]-env[k]);
+  }
+}
 
 export function filters(strength) {
   const chain = ["aresample=48000:osf=fltp:ochl=mono"];
   if (strength > 0) {
     // At 48 kHz the FFT denoiser delays output by two 600-sample hops.
     // Flush its tail and remove the delay before making any cuts.
-    const [reduction, floor, cutoff, shelf] = [[0], [7,-44,18500,1.5], [14,-37,16500,3], [21,-31,14500,5]][strength];
+    const [reduction, floor, cutoff] = [[0], [7,-44,18500], [14,-37,16500], [21,-31,14500], [26,-33,13900]][strength];
+    const shelf = emphasis[strength];
     chain.push("highpass=f=24", "apad=pad_len=1200",
       `afftdn=nr=${reduction}:nf=${floor}:gs=6:tn=0`, "atrim=start_sample=1200",
       `lowpass=f=${cutoff}:p=2`,
@@ -36,16 +70,46 @@ export function header(frames, rate = WAV_RATE, bytes = 3) {
   return data.buffer;
 }
 
+// Use the same 2 ms ramp for measurement and for encoding. Most tracks
+// peak away from a boundary and don't need a second measurement pass.
+function rampGain(pos,frames){
+  const ramp=Math.min(96,Math.floor(frames/4));
+  return ramp?Math.min(1,pos/ramp,(frames-1-pos)/ramp):1;
+}
+
+export async function peakAfterFades(pages, sizes, peak, peakIndex){
+  let start=0;
+  for(const size of sizes){
+    if(peakIndex<start+size){
+      if(rampGain(peakIndex-start,size)===1)return peak;
+      break;
+    }
+    start+=size;
+  }
+  // A frame containing the highest sample is always open in quietPass.
+  // For a peak lost inside an edge fade, remeasure the original dynamics
+  // across all parts so we never amplify a quiet part independently.
+  let index=0, pos=0, max=0;
+  for(const page of pages){
+    const block=new Float32Array(await page.arrayBuffer());
+    for(let i=0;i<block.length;i++){
+      const sample=Math.abs(block[i]);
+      if(sample>max)max=Math.max(max,sample*rampGain(pos,sizes[index]));
+      if(++pos===sizes[index]){pos=0;index++;}
+    }
+  }
+  return max;
+}
+
 const FULL = 8388607;
 export const db = value => value ? 20 * Math.log10(value) : -Infinity;
 export function pcm24(samples, gain, offset, frames) {
   const result = new Uint8Array(samples.length * 3);
   let max = 0;
-  const ramp = Math.min(96, Math.floor(frames / 4));
   for (let i=0, j=0; i<samples.length; i++) {
     const pos = offset + i;
     // A 2 ms edge ramp prevents clicks between separately scheduled Sounds.
-    const edge = ramp ? Math.min(1, pos / ramp, (frames-1-pos) / ramp) : 1;
+    const edge = rampGain(pos,frames);
     const v = Math.round(samples[i] * gain * FULL * edge);
     max = Math.max(max, Math.abs(v));
     result[j++] = v; result[j++] = v >> 8; result[j++] = v >> 16;

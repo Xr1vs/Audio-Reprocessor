@@ -1,10 +1,10 @@
-import {createElement, AudioLines, Box, History, Settings, CircleHelp, FolderOpen, Play, CloudUpload,
+import {createElement, LockKeyhole, AudioLines, Box, History, Settings, CircleHelp, FolderOpen, Play, CloudUpload,
   Plus, ShieldCheck, SlidersHorizontal, RotateCcw, Music2, Info, ArrowRight, Layers, Download, Copy,
   ArrowUpRight, UserRoundCheck, ChevronUp, X, Pause, Pencil, Upload, Check, Square, AudioWaveform, Trash2} from "lucide";
 import {header, RATE} from "./audio.mjs";
 import {xml} from "./model.mjs";
 
-const icons={AudioLines,Box,History,Settings,CircleHelp,FolderOpen,Play,CloudUpload,Plus,ShieldCheck,SlidersHorizontal,
+const icons={LockKeyhole,AudioLines,Box,History,Settings,CircleHelp,FolderOpen,Play,CloudUpload,Plus,ShieldCheck,SlidersHorizontal,
   RotateCcw,Music2,Info,ArrowRight,Layers,Download,Copy,ArrowUpRight,UserRoundCheck,ChevronUp,X,Pause,Pencil,Upload,Check,Square,AudioWaveform,Trash2};
 export const $=id=>document.getElementById(id);
 export function drawIcons(root=document){
@@ -175,11 +175,12 @@ export function initUI(){
     switch(e.target.closest("[data-open]")?.dataset.open){
       case "settings": settings();break;
       case "log":dialog("Processing log",'<pre id="events"></pre>');$("events").textContent=entries.slice().reverse().join("\n")||"Ready for audio.";break;
-      case "cleanup":dialog("Static reduction",`<p>Balanced reduces steady hiss throughout a track. Try Strong for noisier recordings or Light for subtle high frequencies. Off bypasses cleanup.</p><h3>Studio playback</h3><p>The show model turns the level back up and reduces treble gain to match the export. Use it with the matching files. A preview can’t predict noise added by Roblox after upload.</p>`);break;
+      case "cleanup":dialog("Static reduction",`<p>Studio reduces steady white noise and fades quiet gaps to silence. For more detail in quiet instruments or vocals, try Balanced or Light. Strong keeps the noise filter without the fade. Off bypasses cleanup.</p><h3>In Roblox Studio</h3><p>The player and show model restore listening volume and reduce hiss while the music plays. Use them only with −58 dBFS exports. The preview can’t predict noise added after upload.</p>`);break;
       case "guide":dialog("How it works",`<h3>1. Add audio</h3><p>Drop in music you have permission to use, or try the built-in sample. Concert set uses longer parts for manual upload.</p>
-        <h3>2. Clean and preview</h3><p>The processor reduces hiss before setting one peak level for each source. Exports run at 0.3× speed. Preview at 3.4× with listening volume restored.</p>
+        <h3>2. Clean and preview</h3><p>The processor reduces hiss and sets a −58 dBFS peak for each source. Exports run at 0.3× speed. Preview at 3.4× with listening volume restored.</p>
         <h3>3. Upload or download</h3><p>Link Roblox for direct uploads of parts up to 1:30. For longer parts, use the Creator Dashboard and paste each ID into Assets. Roblox reviews uploaded audio.</p>
-        <h3>4. Build a show</h3><p>Enter a show name and your Roblox username in Assets. Insert the model in Studio. Put XrAudio in SoundService and move its LocalScript to StarterPlayerScripts. Use /startshow followed by the show name.</p>`);break;
+        <h3>4. Play in Studio</h3><p>In Assets, paste the IDs in order or select Use linked IDs. Download the player and insert it in StarterPlayer → StarterPlayerScripts. Stop other copies, start a playtest and press play in XrAudio.</p>
+        <h3>5. For a concert</h3><p>Enter a show name and your Roblox username in Assets. Insert the model in Studio. Put XrAudio in SoundService and move its LocalScript to StarterPlayerScripts. Use /startshow followed by the show name.</p>`);break;
     }
   });
 }

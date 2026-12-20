@@ -6,12 +6,19 @@ XrAudio prepares local audio files and builds a Studio show. Try **Try sample** 
 
 ## Audio settings
 
-- **Balanced** applies FFT noise reduction, low-frequency cleanup and a gentle high-frequency roll-off. Try **Light** if cymbals or vocals lose detail, **Strong** for persistent hiss, or **Off** to skip these filters.
-- The processor decodes to floating point at 48 kHz, mixes down to mono, compensates for filter latency and measures the whole track. It sets a **−58 dBFS sample peak** by default. All parts of the same track use the same gain. A quieter part can peak below the target.
+- **Studio** is the default. It reduces steady hiss, softens very high frequencies and fades sufficiently quiet gaps to digital silence. It uses a 30 ms lookahead, holds through short pauses and lets notes decay before closing. Quiet details may also fade. **Strong**, **Balanced** and **Light** keep those fades off. **Off** bypasses noise filtering.
+- The processor decodes to floating point at 48 kHz, mixes down to mono, compensates for filter latency and measures the whole track. It fixes the sample peak at **−58 dBFS** after accounting for short edge fades. All parts of the same track use the same gain. A quieter part can peak below the target.
 - A 0.3× rate change produces a 14.4 kHz, 24-bit PCM WAV. The 3.4× player runs at 1.02× the source tempo. This is intentional.
-- The Studio model restores volume using Sound volume, compressor makeup and EQ. A slight treble boost before export is paired with reduced high-band gain after playback. This helps limit the audibility of high-frequency noise introduced in between. Use freshly built models with the matching exports. **Do not use these gains with ordinary full-volume audio.**
-- Studio transcodes uploaded audio. The local player approximates playback and cannot predict that conversion. A small amount of hiss can remain, especially when a very low-level file gets amplified.
+- The Studio player and show client restore 56 dB on a single output path. A high shelf reverses the export’s treble boost. A spectrum analyzer controls five bands, cutting frequencies with little signal. A low-pass filter, noise gate and limiter follow. The volume control works after detection. **Use these players only for −58 dBFS exports.**
+- Roblox can introduce noise when converting uploaded audio. The web preview plays a monitor copy and cannot predict that conversion. A small amount of hiss can remain, especially when a very low-level file gets amplified.
 - Processing runs inside a browser worker. FFmpeg reads the source as needed and the worker stores intermediate audio in 20-second Blob pages. Long sets still require sufficient memory or temporary browser storage. Closing or reloading the tab discards the batch.
+
+## Play existing uploads
+
+1. Go to [Assets](https://interesting-swart.vercel.app/#assets). Enter your Roblox audio IDs separated by commas in playback order, or choose **Use linked IDs** for the current batch. Manually entered IDs default to the Studio treble setting. Download the player. The site generates a LocalScript on your device without sending the IDs to the server.
+2. Insert the .rbxmx file in **StarterPlayer → StarterPlayerScripts**. Stop other copies of the same track so they don’t play through old effects at the same time. Check that the experience has permission to use each asset.
+3. Start a playtest, then press ▶ in XrAudio. Click **Cleanup** to alternate between Studio and Max. Max applies more reduction, lowers the cutoff to 10.8 kHz and raises the gate threshold. Try Studio if the music loses too much treble.
+4. To clean noise baked into an existing asset, use the original recording, process it with Studio and upload the new parts. Downloading a player leaves your uploaded audio untouched.
 
 ## Upload and build
 
@@ -19,7 +26,7 @@ XrAudio prepares local audio files and builds a Studio show. Try **Try sample** 
 2. **Link Roblox** opens Roblox in another window. Select the personal creator account that should own the uploads. In **Assets**, upload individual outputs or the whole batch. Auto-upload is off by default. When enabled, it starts after the processing batch finishes.
 3. **Concert set** defaults to 6½-minute output parts. Upload larger WAVs yourself through [Creator Dashboard](https://create.roblox.com/dashboard/creations) and enter the IDs in Assets. Use a shorter split for automatic upload. Unsplit exports may exceed Roblox limits.
 4. Enter a show name and add the usernames allowed to run show commands. Build the model after every output has an asset ID. Place the XrAudio folder in SoundService and move its LocalScript into StarterPlayerScripts. Use `/startshow Show Name`, `/pauseshow`, `/resumeshow` and `/stopshow`. The template has 58 Sound slots. A show folder export can hold more.
-5. The standalone Lua player uses the default Balanced playback settings. Replace the sample IDs in its TRACKS table with the copied IDs. Roblox moderation and experience permissions are separate from show controls. If the permissions API cannot confirm a grant, use Creator Dashboard.
+5. The optional Lua source download has a TRACKS table for custom playlists. Replace its example IDs with your own. Roblox moderation and experience permissions are separate from show controls. If the permissions API cannot confirm a grant, use Creator Dashboard.
 
 ## Development
 
@@ -32,7 +39,7 @@ npm run test:browser
 npm start
 ```
 
-The browser check uses an installed Chrome browser, or set CHROME_CHANNEL to msedge. It measures a repeatable signal-plus-white-noise fixture and exercises account linking and uploads with simulated Roblox responses. Local development runs at http://localhost:3000. Build output lives in dist/. The browser downloads the self-hosted FFmpeg engine on the first processing run.
+The unit tests compile the player scripts and simulate playback events in Luau. The browser check uses an installed Chrome browser, or set CHROME_CHANNEL to msedge. It measures a repeatable signal-plus-white-noise fixture and exercises account linking and uploads with simulated Roblox responses. Local development runs at http://localhost:3000. Build output lives in dist/. The browser downloads the self-hosted FFmpeg engine on the first processing run.
 
 ## Production
 

@@ -1,7 +1,7 @@
 import { $, drawIcons, store, load, notice, historyItem, save, confirmAction, size } from "./ui.mjs";
 import { account, connected, openAccount, send, api } from "./account.mjs";
-import { slotCount, makeModel, showXML, whitelistSource, idOK, usernameOK, xml } from "./model.mjs";
-import { MAX_UPLOAD } from "./audio.mjs";
+import { slotCount, makeModel, showXML, whitelistSource, idOK, usernameOK, playerXML, parseIds, xml } from "./model.mjs";
+import { MAX_UPLOAD, STUDIO } from "./audio.mjs";
 
 const key="xr_whitelist_usernames";
 const names=load(key,[]).filter(usernameOK);
@@ -19,6 +19,7 @@ function builders(){
   $("uploadAll").disabled=!pending().length||isUploading();
   $("uploadAll").textContent=uploading?"Uploading…":connected()?"Upload all":"Link Roblox";
   $("idBlock").hidden=!count;
+  $("useIds").hidden=!count||!!pending().length;
   $("ids").textContent=luaIds();
   $("build").disabled=!tracks.length||isUploading();
   $("build").textContent=pending().length?"Upload & build model":"Download model (.rbxm)";
@@ -86,6 +87,30 @@ async function build(folder=false){
 export function initAssets(outputs,refresh){
   tracks=outputs;refreshRows=refresh;
   renderNames();
+  $("useIds").onclick=()=>{
+    $("playerIds").value=ids().map(t=>t.assetId).join(", ");
+    $("playerIds").focus();
+    $("playerStatus").textContent="Ready to download with "+ids().length+" linked part(s).";
+  };
+  $("playerIds").oninput=()=>{ $("playerStatus").textContent=""; };
+  $("playerForm").onsubmit=async e=>{
+    e.preventDefault();
+    const button=$("downloadPlayer"), message=$("playerStatus");
+    button.disabled=true;
+    try{
+      const parts=parseIds($("playerIds").value);
+      const linked=parts.length===tracks.length&&parts.every((id,i)=>tracks[i].assetId===id);
+      const strength=linked?tracks[0].strength:STUDIO;
+      const name=linked?tracks[0].name.replace(/(?:_\d{3})?\.wav$/i,""):"My audio";
+      const res=await fetch("/roblox/AudioPrepPlayer.lua");
+      if(!res.ok)throw Error("Couldn’t load the player. Try again.");
+      const model=playerXML(await res.text(),parts,name,strength);
+      save(new Blob([model],{type:"application/xml"}),"XrAudio-Player.rbxmx");
+      message.textContent="Player ready with "+parts.length+(parts.length===1?" part.":" parts.");
+      $("install").open=true;
+    }catch(err){message.textContent=err.message;}
+    finally{button.disabled=false;}
+  };
   $("adminForm").onsubmit=e=>{
     e.preventDefault();
     const name=$("admin").value.trim().replace(/^@/,"");

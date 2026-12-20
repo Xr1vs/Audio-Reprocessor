@@ -1,26 +1,9 @@
---[[
-	AUDIO PREP PLAYER
-	------------------------------------------------------------------
-	Modern jukebox UI for playing back audio that was processed with the
-	Audio Prep Console (pitch shifted down by PLAYBACK_SPEED, split into
-	on-disk chunks). This script plays the chunks back-to-back and sets
-	Sound.PlaybackSpeed so the pitch/tempo sounds correct in-game.
-
-	SETUP
-	------------------------------------------------------------------
-	1. Upload your processed chunk files to Roblox (Creator Dashboard ->
-	   Creations -> Audio, or Studio's Asset Manager). Each upload gives
-	   you an asset id like rbxassetid://123456789.
-	2. Fill in the TRACKS table below with your own asset ids, in order.
-	3. Put this LocalScript in StarterPlayer > StarterPlayerScripts.
-	   (Or require() it from a ModuleScript setup of your own.)
-
-	Everything here is just playing audio you own/uploaded — no network
-	calls, no external services.
-]]
+-- XrAudio player for -58 dBFS, 0.3x exports only.
+-- Place this LocalScript in StarterPlayer > StarterPlayerScripts.
+-- Replace the example TRACKS entries below with uploaded audio IDs in order.
+-- This player does not require an API key or call any external services.
 
 local Players            = game:GetService("Players")
-local TweenService        = game:GetService("TweenService")
 local RunService          = game:GetService("RunService")
 
 local player = Players.LocalPlayer
@@ -29,7 +12,7 @@ local player = Players.LocalPlayer
 -- CONFIG — fill this in with your own uploaded asset ids
 -- ============================================================
 
-local PLAYBACK_SPEED = 3.4 -- paired with the 0.3x XR export
+local EXTRA_CLEANUP = false
 
 local TRACKS = {
 	{
@@ -53,18 +36,148 @@ local TRACKS = {
 }
 
 -- ============================================================
+-- BEGIN XR PLAYBACK
+local PLAYBACK_SPEED = 3.4
+-- XrAudio client playback for -58 dBFS exports ONLY.
+-- This file is inlined into both downloads. Nothing is fetched at runtime.
+local function connect(source, target)
+	local wire = Instance.new("Wire")
+	wire.SourceInstance = source
+	wire.TargetInstance = target
+	wire.Parent = target
+end
+
+-- Ignore the overall level of the spectrum (it depends on FFT window size).
+-- Convert band/total power ratios to estimated energy per bin relative to
+-- a broadband noise floor. Only cut bands with little musical content.
+local bands = {
+	-- low edge, high edge, center, max attenuation in dB
+	{  420,   960,  650,  4 },
+	{  960,  2000, 1400,  6 },
+	{ 2000,  4050, 2850,  8 },
+	{ 4050,  7800, 5600, 10 },
+	{ 6800, 14400, 8800, 13 },
+}
+local function bandCuts(spectrum, rms, extra)
+	local n = #spectrum
+	if n < 32 then return nil end
+	local energy = 0
+	for _, bin in ipairs(spectrum) do energy += bin * bin end
+	local floorPower = 10 ^ ((if extra then -36 else -43) / 10)
+	local cuts = {}
+	for i, band in ipairs(bands) do
+		-- Overlap the analysis windows so a note near a crossover
+		-- opens both neighboring filters instead of being attenuated.
+		local first = 1 + math.floor(band[1] * 0.83 * (n - 1) / 24000)
+		local last = 1 + math.floor(band[2] * 1.2 * (n - 1) / 24000)
+		local power = 0
+		for k = first, last do power += spectrum[k] * spectrum[k] end
+		local density = power * n / ((last - first + 1) * math.max(energy, 1e-18))
+		local ratio = density * rms * rms / floorPower
+		-- Near full reduction at the floor. Open fully with a clear signal.
+		local mix = math.clamp(math.log10(math.max(1, ratio)) / 1.25, 0, 1)
+		cuts[i] = -(band[4] + (if extra then 3 else 0)) * (1 - mix * mix * (3 - 2 * mix))
+	end
+	return cuts
+end
+
+local function createPlayback(parent)
+	local rack = Instance.new("Folder")
+	rack.Name = "XrAudioPlayback"
+	rack.Parent = parent
+	local function node(class, properties, source)
+		local obj = Instance.new(class)
+		for key, value in pairs(properties) do obj[key] = value end
+		obj.Parent = rack
+		if source then connect(source, obj) end
+		return obj
+	end
+
+	-- A single output path. No legacy EQ or compressor is in the signal
+	-- path. Gain adds up to 56 dB, leaving 2 dB of nominal peak headroom.
+	local player = node("AudioPlayer", { PlaybackSpeed = PLAYBACK_SPEED, Volume = 10 })
+	local gain = node("AudioFader", {Volume = 10}, player)
+	gain = node("AudioFader", {Volume = 10 ^ (16 / 20)}, gain)
+	local analyzer = node("AudioAnalyzer", {SpectrumEnabled = true}, gain)
+	local shelf = node("AudioFilter", {
+		FilterType = Enum.AudioFilterType.HighShelf, Frequency = 4000, Gain = -6,
+	}, gain)
+	local previous = shelf
+	local filters = {}
+	for i, band in ipairs(bands) do
+		local filter = node("AudioFilter", {
+			FilterType = if i == #bands then Enum.AudioFilterType.HighShelf else Enum.AudioFilterType.Peak,
+			Frequency = band[3], Q = 1.7, Gain = 0,
+		}, previous)
+		filters[i] = filter
+		previous = filter
+	end
+	local cutoff = node("AudioFilter", {
+		FilterType = Enum.AudioFilterType.Lowpass24dB, Frequency = 13700, Q = 0.707,
+	}, previous)
+	local gate = node("AudioGate", {
+		Threshold = NumberRange.new(-48, -42), Attack = 0.002, Release = 0.14,
+	}, cutoff)
+	local limiter = node("AudioLimiter", {MaxLevel = -2, Release = 0.14}, gate)
+	local master = node("AudioFader", {Volume = 1}, limiter)
+	node("AudioDeviceOutput", {}, master)
+
+	-- Smooth the cuts, releasing them faster when music returns. The final
+	-- volume slider is after detection so turning down never closes the gate.
+	local extra = false
+	local trebleCut = 6
+	local elapsed = 0
+	local update = game:GetService("RunService").Heartbeat:Connect(function(dt)
+		if not player.IsPlaying then return end
+		elapsed += dt
+		if elapsed < 0.04 then return end
+		local delta = elapsed
+		elapsed = 0
+		local cuts = bandCuts(analyzer:GetSpectrum(), analyzer.RmsLevel, extra)
+		if not cuts then return end
+		for i, filter in ipairs(filters) do
+			local target = cuts[i]
+			local time = if target > filter.Gain then 0.018 else 0.16
+			local nextGain = filter.Gain + (target - filter.Gain) * (1 - math.exp(-delta / time))
+			if math.abs(nextGain - filter.Gain) > 0.02 then filter.Gain = nextGain end
+		end
+	end)
+	local engine = { player = player, master = master }
+	function engine:setExtra(enabled)
+		extra = enabled
+		gate.Threshold = if extra then NumberRange.new(-42, -36) else NumberRange.new(-48, -42)
+		cutoff.Frequency = if extra then 10800 else 13700
+		shelf.Gain = -trebleCut - (if extra then 3 else 0)
+	end
+	function engine:start(asset, offset, treble)
+		player:Stop()
+		for _, filter in ipairs(filters) do filter.Gain = 0 end
+		trebleCut = math.clamp(treble or 6, 0, 12)
+		self:setExtra(extra)
+		if player.Asset ~= asset then player.Asset = asset end
+		player.TimePosition = math.max(offset or 0, 0)
+		player:Play()
+	end
+	function engine:destroy()
+		update:Disconnect()
+		player:Stop()
+		rack:Destroy()
+	end
+	return engine
+end
+-- END XR PLAYBACK
+
 -- THEME
 -- ============================================================
 
 local THEME = {
-	bg        = Color3.fromRGB(19, 17, 13),
-	panel     = Color3.fromRGB(28, 25, 19),
-	panelHi   = Color3.fromRGB(35, 32, 22),
-	hairline  = Color3.fromRGB(58, 51, 36),
-	text      = Color3.fromRGB(236, 228, 208),
-	textDim   = Color3.fromRGB(143, 135, 112),
-	amber     = Color3.fromRGB(255, 176, 32),
-	green     = Color3.fromRGB(92, 228, 136),
+	bg        = Color3.fromRGB(15, 17, 21),
+	panel     = Color3.fromRGB(24, 27, 33),
+	panelHi   = Color3.fromRGB(26, 46, 44),
+	hairline  = Color3.fromRGB(52, 57, 65),
+	text      = Color3.fromRGB(245, 247, 250),
+	textDim   = Color3.fromRGB(159, 168, 182),
+	accent    = Color3.fromRGB(89, 237, 190),
 }
 
 local function corner(inst, r)
@@ -87,7 +200,7 @@ end
 -- ============================================================
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "AudioPrepPlayer"
+gui.Name = "XrAudioPlayer"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -103,19 +216,28 @@ launcher.BackgroundColor3 = THEME.panel
 launcher.Text = "▶"
 launcher.Font = Enum.Font.GothamBold
 launcher.TextSize = 20
-launcher.TextColor3 = THEME.amber
+launcher.TextColor3 = THEME.accent
 launcher.Parent = gui
 corner(launcher, 26)
-stroke(launcher, THEME.amber, 1)
+stroke(launcher, THEME.accent, 1)
 
 -- Main window
 local window = Instance.new("Frame")
 window.Name = "Window"
 window.Size = UDim2.fromOffset(360, 460)
-window.Position = UDim2.new(1, -380, 1, -480)
+window.AnchorPoint = Vector2.new(1, 1)
+window.Position = UDim2.new(1, -16, 1, -16)
 window.BackgroundColor3 = THEME.bg
 window.Visible = false
 window.Parent = gui
+local scale = Instance.new("UIScale")
+scale.Parent = window
+local function fitWindow()
+	local size = gui.AbsoluteSize
+	scale.Scale = math.clamp(math.min((size.X - 32) / 360, (size.Y - 80) / 460), 0.4, 1)
+end
+gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitWindow)
+fitWindow()
 corner(window, 12)
 stroke(window, THEME.hairline, 1)
 
@@ -134,13 +256,23 @@ corner(header, 12)
 local title = Instance.new("TextLabel")
 title.BackgroundTransparency = 1
 title.Position = UDim2.fromOffset(16, 0)
-title.Size = UDim2.new(1, -60, 1, 0)
+title.Size = UDim2.new(1, -190, 1, 0)
 title.Font = Enum.Font.GothamBold
-title.Text = "AUDIO PLAYER"
+title.Text = "XrAudio"
 title.TextSize = 14
 title.TextColor3 = THEME.text
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = header
+
+local cleanupButton = Instance.new("TextButton")
+cleanupButton.Size = UDim2.fromOffset(130, 28)
+cleanupButton.Position = UDim2.new(1, -182, 0, 9)
+cleanupButton.Font = Enum.Font.GothamMedium
+cleanupButton.TextColor3 = THEME.accent
+cleanupButton.BackgroundColor3 = THEME.panelHi
+cleanupButton.TextSize = 12
+cleanupButton.Parent = header
+corner(cleanupButton, 8)
 
 local closeBtn = Instance.new("TextButton")
 closeBtn.BackgroundTransparency = 1
@@ -166,7 +298,7 @@ npTrack.BackgroundTransparency = 1
 npTrack.Position = UDim2.fromOffset(14, 10)
 npTrack.Size = UDim2.new(1, -28, 0, 22)
 npTrack.Font = Enum.Font.GothamBold
-npTrack.Text = "Nothing playing"
+npTrack.Text = if TRACKS[1] then TRACKS[1].name else "No tracks"
 npTrack.TextSize = 15
 npTrack.TextColor3 = THEME.text
 npTrack.TextXAlignment = Enum.TextXAlignment.Left
@@ -178,7 +310,7 @@ npArtist.BackgroundTransparency = 1
 npArtist.Position = UDim2.fromOffset(14, 32)
 npArtist.Size = UDim2.new(1, -28, 0, 16)
 npArtist.Font = Enum.Font.Gotham
-npArtist.Text = ""
+npArtist.Text = "Press play to listen"
 npArtist.TextSize = 12
 npArtist.TextColor3 = THEME.textDim
 npArtist.TextXAlignment = Enum.TextXAlignment.Left
@@ -194,7 +326,7 @@ corner(barBack, 3)
 
 local barFill = Instance.new("Frame")
 barFill.Size = UDim2.new(0, 0, 1, 0)
-barFill.BackgroundColor3 = THEME.amber
+barFill.BackgroundColor3 = THEME.accent
 barFill.Parent = barBack
 corner(barFill, 3)
 
@@ -231,9 +363,10 @@ local function makeTransportBtn(text, xOffset, w)
 	return b
 end
 
-local prevBtn = makeTransportBtn("⏮", 40)
-local playBtn = makeTransportBtn("▶", 40 + 52)
-local nextBtn = makeTransportBtn("⏭", 40 + 52 + 52)
+local prevBtn = makeTransportBtn("⏮", 74)
+local playBtn = makeTransportBtn("▶", 126, 84)
+local nextBtn = makeTransportBtn("⏭", 218)
+playBtn.TextColor3 = THEME.accent
 
 -- Volume slider
 local volRow = Instance.new("Frame")
@@ -261,7 +394,7 @@ corner(volTrack, 2)
 
 local volFill = Instance.new("Frame")
 volFill.Size = UDim2.new(0.6, 0, 1, 0)
-volFill.BackgroundColor3 = THEME.amber
+volFill.BackgroundColor3 = THEME.accent
 volFill.Parent = volTrack
 corner(volFill, 2)
 
@@ -269,7 +402,7 @@ local volKnob = Instance.new("TextButton")
 volKnob.Size = UDim2.fromOffset(14, 14)
 volKnob.AnchorPoint = Vector2.new(0.5, 0.5)
 volKnob.Position = UDim2.new(0.6, 0, 0.5, 0)
-volKnob.BackgroundColor3 = THEME.amber
+volKnob.BackgroundColor3 = THEME.accent
 volKnob.Text = ""
 volKnob.Parent = volTrack
 corner(volKnob, 7)
@@ -305,16 +438,27 @@ listLayout.Parent = scroll
 -- PLAYBACK ENGINE
 -- ============================================================
 
-local soundHolder = Instance.new("Folder")
-soundHolder.Name = "Sounds"
-soundHolder.Parent = gui
-
 local currentTrackIndex = 1
 local currentChunkIndex = 1
 local currentSound = nil
 local isPlaying = false
-local userVolume = 0.6
+local pausedPosition = 0
 local trackButtons = {}
+local playback = createPlayback(game:GetService("SoundService"))
+playback.master.Volume = 0.6
+local function setCleanup(extra)
+	EXTRA_CLEANUP = extra
+	playback:setExtra(extra)
+	cleanupButton.Text = if extra then "Cleanup  ·  Max" else "Cleanup  ·  Studio"
+end
+setCleanup(EXTRA_CLEANUP)
+cleanupButton.Activated:Connect(function()
+	setCleanup(not EXTRA_CLEANUP)
+end)
+script.Destroying:Connect(function()
+	playback:destroy()
+	gui:Destroy()
+end)
 
 local function fmt(t)
 	t = math.max(0, t or 0)
@@ -323,19 +467,11 @@ local function fmt(t)
 	return string.format("%02d:%02d", m, s)
 end
 
-local function stopCurrent()
-	if currentSound then
-		currentSound:Stop()
-		currentSound:Destroy()
-		currentSound = nil
-	end
-end
-
 local function highlightTrack(i)
 	for idx, btn in pairs(trackButtons) do
 		if idx == i then
 			btn.BackgroundColor3 = THEME.panelHi
-			btn.UIStroke.Color = THEME.amber
+			btn.UIStroke.Color = THEME.accent
 		else
 			btn.BackgroundColor3 = THEME.panel
 			btn.UIStroke.Color = THEME.hairline
@@ -345,7 +481,7 @@ end
 
 local function playChunk(trackIndex, chunkIndex)
 	local track = TRACKS[trackIndex]
-	if not track then return end
+	if not track or #track.chunks == 0 then return end
 	local assetId = track.chunks[chunkIndex]
 	if not assetId then
 		-- ran off the end of this track -> advance to next track
@@ -355,37 +491,30 @@ local function playChunk(trackIndex, chunkIndex)
 		return
 	end
 
-	stopCurrent()
-
-	local s = Instance.new("Sound")
-	s.SoundId = assetId
-	s.Volume = userVolume * 10
-	s.PlaybackSpeed = PLAYBACK_SPEED
-	local makeup = Instance.new("CompressorSoundEffect")
-	makeup.Ratio = 1
-	makeup.GainMakeup = 30
-	makeup.Parent = s
-	local eq = Instance.new("EqualizerSoundEffect")
-	eq.LowGain, eq.MidGain, eq.HighGain = 6, 6, 3
-	eq.Parent = s
-	s.Parent = soundHolder
-	currentSound = s
+	currentTrackIndex = trackIndex
+	currentChunkIndex = chunkIndex
+	currentSound = playback.player
+	pausedPosition = 0
+	playback:start(assetId, 0, track.emphasis)
 
 	npTrack.Text = track.name
-	npArtist.Text = (track.artist or "") .. string.format("  ·  chunk %d/%d", chunkIndex, #track.chunks)
-	highlightTrack(trackIndex)
-
-	s:Play()
-	isPlaying = true
-	playBtn.Text = "⏸"
-
-	s.Ended:Connect(function()
-		if isPlaying and currentSound == s then
-			currentChunkIndex = chunkIndex + 1
-			playChunk(trackIndex, currentChunkIndex)
+	npArtist.Text = (track.artist or "") .. string.format("  ·  Part %d of %d", chunkIndex, #track.chunks)
+	task.delay(12, function()
+		if currentSound and currentSound.Asset == assetId and not currentSound.IsReady then
+			npArtist.Text = "Still loading. Check the ID and audio permissions."
 		end
 	end)
+	highlightTrack(trackIndex)
+
+	isPlaying = true
+	playBtn.Text = "⏸"
 end
+
+playback.player.Ended:Connect(function()
+	if isPlaying and currentSound then
+		playChunk(currentTrackIndex, currentChunkIndex + 1)
+	end
+end)
 
 local function play(trackIndex)
 	currentTrackIndex = trackIndex or currentTrackIndex
@@ -398,12 +527,14 @@ local function togglePause()
 		play(currentTrackIndex)
 		return
 	end
-	if currentSound.Playing then
-		currentSound:Pause()
+	if isPlaying then
+		pausedPosition = currentSound.TimePosition
+		currentSound:Stop()
 		isPlaying = false
 		playBtn.Text = "▶"
 	else
-		currentSound:Resume()
+		currentSound.TimePosition = pausedPosition
+		currentSound:Play()
 		isPlaying = true
 		playBtn.Text = "⏸"
 	end
@@ -463,9 +594,12 @@ end
 
 -- Progress bar tick
 RunService.Heartbeat:Connect(function()
-	if currentSound and currentSound.TimeLength > 0 then
+	if currentSound and currentSound.IsReady and currentSound.TimeLength > 0 then
+		if npArtist.Text:sub(1, 5) == "Still" then
+			npArtist.Text = string.format("Part %d of %d", currentChunkIndex, #TRACKS[currentTrackIndex].chunks)
+		end
 		-- convert on-disk time to Roblox playback time
-		local playedTime = currentSound.TimePosition / PLAYBACK_SPEED
+		local playedTime = (if isPlaying then currentSound.TimePosition else pausedPosition) / PLAYBACK_SPEED
 		local totalTime = currentSound.TimeLength / PLAYBACK_SPEED
 		barFill.Size = UDim2.new(math.clamp(playedTime / totalTime, 0, 1), 0, 1, 0)
 		timeLabel.Text = fmt(playedTime) .. " / " .. fmt(totalTime)
@@ -496,13 +630,11 @@ RunService.RenderStepped:Connect(function()
 	if draggingVol then
 		local mouse = player:GetMouse()
 		local rel = math.clamp((mouse.X - volTrack.AbsolutePosition.X) / volTrack.AbsoluteSize.X, 0, 1)
-		userVolume = rel
+		playback.master.Volume = rel
 		volFill.Size = UDim2.new(rel, 0, 1, 0)
 		volKnob.Position = UDim2.new(rel, 0, 0.5, 0)
-		if currentSound then currentSound.Volume = userVolume * 10 end
 	end
 end)
-Players.LocalPlayer.PlayerGui.DescendantRemoving:Connect(function() end)
 game:GetService("UserInputService").InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		draggingVol = false

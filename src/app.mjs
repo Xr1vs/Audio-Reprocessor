@@ -2,7 +2,7 @@ import { $, initUI, demo, drawIcons, notice, log, historyItem, renderHistory, bu
   dialog, confirmAction, promptText, suffix } from "./ui.mjs";
 import { account, connected, initAccount, openAccount } from "./account.mjs";
 import { renderAssets, initAssets, uploadList, isUploading } from "./assets.mjs";
-import { monitor, levels, SPEED, WAV_RATE } from "./audio.mjs";
+import { monitor, levels, emphasis, STUDIO, LEVEL, SPEED, WAV_RATE } from "./audio.mjs";
 import { xml } from "./model.mjs";
 import { Zip, ZipPassThrough } from "fflate";
 
@@ -11,7 +11,7 @@ const sources=[], outputs=[];
 let working=false, worker, cancelTask, stop=false;
 const pages={
   processor:["Audio processor","Clean, split, and export audio for Roblox."],
-  assets:["Roblox assets","Link audio IDs and build a show for Studio."],
+  assets:["Roblox assets","Upload tracks, build a player, or set up a show."],
   history:["History","Recent activity saved on this device."]
 };
 function navigate(){ pauseSource();
@@ -26,12 +26,10 @@ function navigate(){ pauseSource();
   window.scrollTo(0,0);
 }
 function sync(){
-  for(const k of ["level","strength"]){
-    const el=$(k), pct=(el.value-el.min)/(el.max-el.min)*100;
-    el.style.setProperty("--pct",pct+"%");
-    const value=k==="strength"?levels[el.value]:el.value.replace("-","−")+" dB";
-    $(k+"Value").textContent=value;el.setAttribute("aria-valuetext",value);
-  }
+  const strength=$("strength"), value=levels[strength.value];
+  strength.style.setProperty("--pct",strength.value/strength.max*100+"%");
+  $("strengthValue").textContent=value;
+  strength.setAttribute("aria-valuetext",value);
   $("length").disabled=!$("split").checked;
   const secs=$("split").checked?+$("length").value:0;
   $("lengthInfo").hidden=secs>0&&secs<=90;
@@ -46,7 +44,7 @@ function mode(set){
 $("song").onclick=()=>mode(false);
 $("set").onclick=()=>mode(true);
 $("reset").onclick=()=>{
-  $("level").value="-58";$("strength").value="2";$("auto").checked=false;mode(false);notice("Processing settings reset.");
+  $("strength").value=STUDIO;$("auto").checked=false;mode(false);notice("Processing settings reset.");
 };
 $("options").oninput=e=>{if(e.target.id!=="auto")sync();};
 $("auto").onchange=()=>{
@@ -114,7 +112,7 @@ async function listen(file,processed=false){
     monitorContext=new AudioContext();
     const shelf=monitorContext.createBiquadFilter();
     shelf.type="highshelf";shelf.frequency.value=4000;
-    shelf.gain.value=-[0,1.5,3,5][file.strength];
+    shelf.gain.value=-emphasis[file.strength];
     monitorContext.createMediaElementSource(player).connect(shelf).connect(monitorContext.destination);
     monitorContext.resume().catch(()=>{});
   }
@@ -212,7 +210,7 @@ function busy(value){
 }
 async function run(){
   pauseSource();notice();stop=false;
-  const settings={seconds:$("split").checked?Number($("length").value):0,level:+$("level").value,strength:+$("strength").value,suffix:suffix()};
+  const settings={seconds:$("split").checked?Number($("length").value):0,level:LEVEL,strength:+$("strength").value,suffix:suffix()};
   const owner=$("auto").checked?account.userId:null;
   outputs.length=0;
   sources.forEach(f=>f.state="Queued");
