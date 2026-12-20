@@ -29,7 +29,7 @@ local player = Players.LocalPlayer
 -- CONFIG — fill this in with your own uploaded asset ids
 -- ============================================================
 
-local PLAYBACK_SPEED = 2.941 -- must match whatever the console used
+local PLAYBACK_SPEED = 3.4 -- paired with the 0.3x XR export
 
 local TRACKS = {
 	{
@@ -359,8 +359,15 @@ local function playChunk(trackIndex, chunkIndex)
 
 	local s = Instance.new("Sound")
 	s.SoundId = assetId
-	s.Volume = userVolume
-	s.PlaybackSpeed = PLAYBACK_SPEED -- restores original pitch/tempo
+	s.Volume = userVolume * 10
+	s.PlaybackSpeed = PLAYBACK_SPEED
+	local makeup = Instance.new("CompressorSoundEffect")
+	makeup.Ratio = 1
+	makeup.GainMakeup = 30
+	makeup.Parent = s
+	local eq = Instance.new("EqualizerSoundEffect")
+	eq.LowGain, eq.MidGain, eq.HighGain = 6, 6, 3
+	eq.Parent = s
 	s.Parent = soundHolder
 	currentSound = s
 
@@ -458,8 +465,8 @@ end
 RunService.Heartbeat:Connect(function()
 	if currentSound and currentSound.TimeLength > 0 then
 		-- convert on-disk time to Roblox playback time
-		local playedTime = currentSound.TimePosition * PLAYBACK_SPEED
-		local totalTime = currentSound.TimeLength * PLAYBACK_SPEED
+		local playedTime = currentSound.TimePosition / PLAYBACK_SPEED
+		local totalTime = currentSound.TimeLength / PLAYBACK_SPEED
 		barFill.Size = UDim2.new(math.clamp(playedTime / totalTime, 0, 1), 0, 1, 0)
 		timeLabel.Text = fmt(playedTime) .. " / " .. fmt(totalTime)
 	end
@@ -492,7 +499,7 @@ RunService.RenderStepped:Connect(function()
 		userVolume = rel
 		volFill.Size = UDim2.new(rel, 0, 1, 0)
 		volKnob.Position = UDim2.new(rel, 0, 0.5, 0)
-		if currentSound then currentSound.Volume = userVolume end
+		if currentSound then currentSound.Volume = userVolume * 10 end
 	end
 end)
 Players.LocalPlayer.PlayerGui.DescendantRemoving:Connect(function() end)

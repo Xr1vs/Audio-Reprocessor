@@ -1,56 +1,25 @@
-const { uploadToRoblox } = require("../../lib/robloxUpload");
-const { parseCookies } = require("../../lib/cookies");
-const { SESSION_COOKIE, getValidAccessToken } = require("../../lib/robloxSession");
+const {allow,current}=require("../../lib/robloxSession");
+const {create,poll}=require("../../lib/robloxUpload");
 
-module.exports.config = {
-  api: { bodyParser: false },
-};
-
-module.exports = async function handler(req, res) {
-  if (req.method !== "POST") {
-    res.status(405).json({ error: "Method not allowed" });
-    return;
-  }
-
-  try {
-    // Vercel's Node runtime gives us a standard Request-like body; parse the
-    // incoming multipart form using the platform's built-in Request/FormData.
-    const request = new Request("http://internal/upload", {
-      method: "POST",
-      headers: req.headers,
-      body: req,
-      duplex: "half",
-    });
-    const form = await request.formData();
-
-    const file = form.get("audio");
-    const fileName = file && file.name ? file.name : "audio.ogg";
-    const displayName = form.get("displayName") || fileName;
-
-    if (!file) {
-      res.status(400).json({ error: "No audio file provided" });
-      return;
-    }
-
-    // Preferred path: the browser's session cookie maps to a connected
-    // Roblox OAuth account. Falls back to a manually-supplied/legacy
-    // server-configured API key if no session is connected.
-    const cookies = parseCookies(req);
-    const session = await getValidAccessToken(cookies[SESSION_COOKIE]);
-
-    const arrayBuffer = await file.arrayBuffer();
-    const assetId = await uploadToRoblox({
-      fileBuffer: Buffer.from(arrayBuffer),
-      fileName,
-      displayName,
-      accessToken: session ? session.accessToken : undefined,
-      creatorId: session ? session.userId : form.get("creatorId"),
-      apiKey: session ? undefined : form.get("apiKey"),
-      creatorType: session ? undefined : form.get("creatorType") || "User",
-    });
-
-    res.status(200).json({ assetId });
-  } catch (err) {
-    res.status(500).json({ error: err.message || "Upload failed" });
+module.exports=async(req,res)=>{
+  if(!allow(req,res,"POST"))return;
+  try{
+    const session=await current(req,res);
+    if(!session)return res.status(401).json({error:"Link your Roblox account first."});
+    if(req.headers["x-creator-id"]!==session.userId)
+      return res.status(409).json({error:"The linked account changed. Check the account before uploading."});
+    const operation=req.headers["x-operation"];
+    if(operation)return res.status(200).json(await poll(session,operation));
+    if(Number(req.headers["content-length"])>4250000)
+      return res.status(413).json({error:"Use 1:30 parts for direct uploads."});
+    const type=req.headers["content-type"]||"";
+    if(!type.startsWith("multipart/form-data"))return res.status(400).json({error:"Missing audio file."});
+    const incoming=new Request("http://localhost/upload",{method:"POST",headers:{"content-type":type},
+      body:Buffer.isBuffer(req.body)?req.body:req,duplex:"half"});
+    const form=await incoming.formData();
+    res.status(200).json(await create(session,form.get("audio"),form.get("displayName")));
+  }catch(e){
+    res.status(e.status||502).json({error:e.status?e.message:"Couldn’t confirm the upload. Check Creator Dashboard before retrying."});
   }
 };
+module.exports.config={api:{bodyParser:false}};

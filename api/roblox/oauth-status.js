@@ -1,20 +1,17 @@
-const { parseCookies } = require("../../lib/cookies");
-const { SESSION_COOKIE, getValidAccessToken } = require("../../lib/robloxSession");
-
-module.exports = async function handler(req, res) {
-  try {
-    const cookies = parseCookies(req);
-    const sessionId = cookies[SESSION_COOKIE];
-    const session = sessionId ? await getValidAccessToken(sessionId) : null;
-
+const oauth=require("../../lib/robloxOAuth");
+const {allow,current}=require("../../lib/robloxSession");
+module.exports=async(req,res)=>{
+  if(!allow(req,res,"GET"))return;
+  try{
+    const session=await current(req,res);
+    const origin=oauth.configured()?oauth.appOrigin(req):null;
     res.status(200).json({
-      connected: Boolean(session),
-      userId: session ? session.userId : null,
-      displayName: session ? session.displayName : null,
-      avatarUrl: session ? session.avatarUrl : null,
-      hasServerKey: Boolean(process.env.ROBLOX_API_KEY), // legacy shared-key fallback, see Settings
+      configured:oauth.configured(),origin,
+      connected:!!session,userId:session?.userId||null,displayName:session?.displayName||null,
+      avatarUrl:session?.avatarUrl||null,
+      canUpload:!!session&&(!session.scopes||session.scopes.split(" ").includes("asset:write"))
     });
-  } catch (err) {
-    res.status(200).json({ connected: false, error: err.message });
+  }catch{
+    res.status(503).json({error:"Couldn’t check Roblox right now. Your session was kept. Try again shortly."});
   }
 };

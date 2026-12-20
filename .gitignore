@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vercel/
+.env*
+!.env.example
+.oauth-sessions.json
+*.log
+.DS_Store

@@ -1,58 +1,27 @@
-const { exchangeCode, getUserInfo } = require("../../lib/robloxOAuth");
-const { setSession } = require("../../lib/tokenStore");
-const { parseCookies, setCookie, clearCookie } = require("../../lib/cookies");
-const { SESSION_COOKIE, newSessionId } = require("../../lib/robloxSession");
+const oauth=require("../../lib/robloxOAuth");
+const {parseCookies,clearCookie}=require("../../lib/cookies");
+const {allow,connect}=require("../../lib/robloxSession");
 
-function sendHtmlRedirect(res, location, message) {
-  // A real redirect (not just Location header) so this also degrades
-  // gracefully if something in front of the app strips 3xx responses.
-  res.setHeader("Content-Type", "text/html");
-  res.status(200).end(
-    `<!doctype html><meta http-equiv="refresh" content="0;url=${location}">` +
-      `<body style="font-family:sans-serif;background:#111;color:#eee;padding:40px;">` +
-      `<p>${message}</p><p><a href="${location}" style="color:#9cf;">Continue</a></p></body>`
-  );
-}
-
-module.exports = async function handler(req, res) {
-  const cookies = parseCookies(req);
-  const pendingRaw = cookies["xr_oauth_pending"];
-  clearCookie(res, "xr_oauth_pending");
-
-  const query = req.query || Object.fromEntries(new URL(req.url, "http://x").searchParams);
-  const { code, state, error, error_description } = query;
-
-  if (error) {
-    return sendHtmlRedirect(res, "/?rbx_error=" + encodeURIComponent(error_description || error), "Roblox login was cancelled or denied.");
-  }
-
-  let pending;
-  try {
-    pending = JSON.parse(pendingRaw || "null");
-  } catch {
-    pending = null;
-  }
-  if (!pending || !state || state !== pending.state) {
-    return sendHtmlRedirect(res, "/?rbx_error=" + encodeURIComponent("Login session expired or invalid — please try connecting again."), "Login session expired — please try again.");
-  }
-
-  try {
-    const tokens = await exchangeCode({ code, redirectUri: pending.redirectUri, codeVerifier: pending.verifier });
-    const profile = await getUserInfo(tokens.access_token);
-
-    const sessionId = newSessionId();
-    await setSession(sessionId, {
-      userId: profile.sub,
-      displayName: profile.preferred_username || profile.name || profile.sub,
-      avatarUrl: profile.picture || null,
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token,
-      expiresAt: Date.now() + tokens.expires_in * 1000,
-    });
-
-    setCookie(res, SESSION_COOKIE, sessionId, { maxAgeSeconds: 60 * 60 * 24 * 60 });
-    sendHtmlRedirect(res, "/?connected=1", "Connected — you can close this and return to the app.");
-  } catch (err) {
-    sendHtmlRedirect(res, "/?rbx_error=" + encodeURIComponent(err.message || "Login failed"), "Roblox login failed: " + (err.message || "unknown error"));
+module.exports=async(req,res)=>{
+  if(!allow(req,res,"GET"))return;
+  res.setHeader("Referrer-Policy","no-referrer");
+  const finish=error=>{
+    const location=error?"/?rbx_error="+error:"/?connected=1";
+    res.writeHead(303,{Location:location});res.end();
+  };
+  const {state,code,error}=req.query||{};
+  if(typeof state!=="string"||!/^[\w-]{43}$/.test(state))return finish("expired");
+  const name="xr_login_"+state;
+  const verifier=parseCookies(req)[name];
+  clearCookie(res,name);
+  if(!verifier||new URL(oauth.redirectUri(req)).host!==req.headers.host)return finish("expired");
+  if(error)return finish(error==="access_denied"?"denied":"config");
+  if(!code||typeof code!=="string")return finish("expired");
+  try{
+    const profile=await oauth.exchange(req,code,verifier);
+    await connect(req,res,profile);
+    finish();
+  }catch(e){
+    finish(({invalid_grant:"expired",invalid_client:"config",profile:"profile"})[e.code]||"unavailable");
   }
 };
